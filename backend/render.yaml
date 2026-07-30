@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: cloud-cost-dashboard-api
+    env: node
+    plan: free
+    region: oregon
+    buildCommand: npm install
+    startCommand: node src/server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 5000
+      - key: JWT_SECRET
+        generateValue: true
+      - key: AWS_REGION
+        value: us-east-1
+      - key: USE_MOCK_DATA
+        value: 'true'

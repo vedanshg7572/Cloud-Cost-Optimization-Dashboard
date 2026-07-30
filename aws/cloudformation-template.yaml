@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Cloud Cost Optimization Dashboard - Budget Alerts Infrastructure'
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: 'Email address to receive budget alerts'
+  BudgetAmount:
+    Type: Number
+    Default: 100
+    Description: 'Monthly budget threshold in USD'
+  Environment:
+    Type: String
+    Default: 'production'
+    AllowedValues: ['development', 'staging', 'production']
+    Description: 'Deployment environment'
+
+Resources:
+  BudgetAlertSNSTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'cloud-cost-budget-alerts-${Environment}'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: CloudCostDashboard
+
+  BudgetAlertSNSSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Endpoint: !Ref AlertEmail
+      Protocol: email
+      TopicArn: !Ref BudgetAlertSNSTopic
+
+  BudgetAlertLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: PublishToSNSPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref BudgetAlertSNSTopic
+
+  BudgetAlertLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'budget-alert-processor-${Environment}'
+      Handler: budgetAlert.handler
+      Role: !GetAtt BudgetAlertLambdaRole.Arn
+      Code:
+        S3Bucket: !Sub 'cloud-cost-lambda-code-${AWS::Region}'
+        S3Key: 'budgetAlert.zip'
+      Runtime: nodejs18.x
+      Timeout: 15
+      Environment:
+        Variables:
+          SNS_TOPIC_ARN: !Ref BudgetAlertSNSTopic
+          ENVIRONMENT: !Ref Environment
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  CloudWatchAlarm50:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'budget-alarm-50-percent-${Environment}'
+      AlarmDescription: 'Triggers when estimated charges exceed 50% of the budget'
+      MetricName: EstimatedCharges
+      Namespace: AWS/Billing
+      Statistic: Maximum
+      Period: 21600
+      EvaluationPeriods: 1
+      Threshold: !Condition [ "50PercentThreshold", !Ref BudgetAmount ] # Requires custom logic for calculation, simplified here
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      AlarmActions:
+        - !Ref BudgetAlertSNSTopic
+      Dimensions:
+        - Name: Currency
+          Value: USD
+
+  # Simplified CloudWatch Alarms setup, repeated for 75%, 90%, 100%
+  # Note: Real implementation uses AWS Budgets directly via APIs or Budget specific CloudFormation resources.
+  # Using AWS::Budgets::Budget for real usage:
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: !Sub 'monthly-cost-budget-${Environment}'
+        BudgetLimit:
+          Amount: !Ref BudgetAmount
+          Unit: USD
+        TimeUnit: MONTHLY
+        BudgetType: COST
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref BudgetAlertSNSTopic
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 75
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref BudgetAlertSNSTopic
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 90
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref BudgetAlertSNSTopic
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+          Subscribers:
+            - SubscriptionType: SNS
+              Address: !Ref BudgetAlertSNSTopic
+
+Outputs:
+  SNSTopicArn:
+    Description: 'ARN of the SNS Topic for Budget Alerts'
+    Value: !Ref BudgetAlertSNSTopic
+  LambdaFunctionArn:
+    Description: 'ARN of the Budget Alert Lambda Function'
+    Value: !GetAtt BudgetAlertLambda.Arn
